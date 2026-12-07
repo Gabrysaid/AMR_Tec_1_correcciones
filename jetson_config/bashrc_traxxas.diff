@@ -1,0 +1,6 @@
+123d122
+< export ROS_DOMAIN_ID=0
+131d129
+< export PATH="$HOME/.local/bin:$PATH"
+134d131
+< export PATH=$HOME/.local/bin:$PATH
