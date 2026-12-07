@@ -1,0 +1,295 @@
+diff --git a/amr_firmware/rebe/examples/correr_autonomo67.py b/amr_firmware/rebe/examples/correr_autonomo67.py
+index 1c087fc..b1899c3 100644
+--- a/amr_firmware/rebe/examples/correr_autonomo67.py
++++ b/amr_firmware/rebe/examples/correr_autonomo67.py
+@@ -685,7 +685,9 @@ class FuenteLocal:
+         return VERIFICACION_S + (8.0 if self.emisor is not None else 0.0)    # la ZED tarda en abrir
+ 
+     def listo(self, ses, ahora):
+-        return True
++        # Con emisor propio, la ZED tarda ~4-5 s en mandar su primer mensaje (modelo NEURAL).
++        # Antes devolvía True siempre: la verificación cortaba a los 3 s y la cámara salía 0 Hz.
++        return self.emisor is None or len(ses.tasas["camara"]) > 0
+ 
+     def publicar(self, ses, st, ahora, extra):
+         pass
+diff --git a/amr_firmware/rebe/examples/generar_log_sintetico.py b/amr_firmware/rebe/examples/generar_log_sintetico.py
+index f55b7b2..e315ded 100644
+--- a/amr_firmware/rebe/examples/generar_log_sintetico.py
++++ b/amr_firmware/rebe/examples/generar_log_sintetico.py
+@@ -16,6 +16,11 @@ from rebe.config import load_default_params
+ from rebe.sim import SimConfig, VehicleSim
+ from rebe.control.mapping import ActuatorCommand
+ P = load_default_params(); rng = np.random.default_rng(3)
++# El auto simulado usa el MISMO mapa de acelerador que prueba_sombra.py (ACEL_*), que es el que
++# el replay usa para estimar la aceleración esperada (hoy igual que vehicle.yaml: t0 = 50).
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++from prueba_sombra import ACEL_T0_PCT, ACEL_KT, ACEL_KTV
++P.mapping.throttle_t0, P.mapping.throttle_kt, P.mapping.throttle_ktv = ACEL_T0_PCT, ACEL_KT, ACEL_KTV
+ # opcional: --paro T1 T2  simula el botón de emergencia (corta la potencia del motor) de T1 a T2
+ paro = (float(sys.argv[3]), float(sys.argv[4])) if len(sys.argv) >= 5 and sys.argv[2] == "--paro" else None
+ sim = VehicleSim(P, [], cfg=SimConfig(estop_on=paro[0], estop_off=paro[1]) if paro else None)
+@@ -27,7 +32,9 @@ def humano(t):
+     delta = float(np.clip(0.4 * (y_obj - sim.Y) - 1.0 * sim.psi, -0.35, 0.35))
+     steer = sim.mapper.steer_pct(delta)
+     if t < 30 or t > 36:
+-        thr = 50 if sim.v < 1.0 else 38; brk = 0
++        # relativo al umbral (antes fijo 50/38 = t0+25 / t0+13 cuando t0 era 25)
++        t0 = P.mapping.throttle_t0
++        thr = min(t0 + 25, 100) if sim.v < 1.0 else min(t0 + 13, 100); brk = 0
+     else:
+         thr, brk = 0, 70
+     return ActuatorCommand(steer, brk, thr, 1)
+diff --git a/amr_firmware/rebe/examples/prueba_sombra.py b/amr_firmware/rebe/examples/prueba_sombra.py
+index b68ad86..6f44df8 100644
+--- a/amr_firmware/rebe/examples/prueba_sombra.py
++++ b/amr_firmware/rebe/examples/prueba_sombra.py
+@@ -60,7 +60,7 @@ USAR_HEADING_IMU = True          # el modo NDOF usa magnetómetro: puede saltar
+ 
+ # Mapeo a porcentajes (solo para registrar lo que se HABRÍA enviado)   PENDIENTE
+ DIRECCION_CENTRO_PCT = 55.0      # % de dirección con las ruedas rectas (calibración del firmware)
+-ACEL_T0_PCT, ACEL_KT, ACEL_KTV = 25.0, 20.0, 10.0   # acel% = t0 + kt*a + ktv*v
++ACEL_T0_PCT, ACEL_KT, ACEL_KTV = 50.0, 20.0, 10.0   # acel% = t0 + kt*a + ktv*v  (igual que rebe/config/vehicle.yaml, 2026-12-06)
+ FRENO_B0_PCT, FRENO_KB = 40.0, 20.0                 # freno% = b0 + kb*(a_coast - a)
+ 
+ # =============================================================================
+diff --git a/amr_firmware/rebe/rebe/perception/lidar.py b/amr_firmware/rebe/rebe/perception/lidar.py
+index 24bd462..eaf5df0 100644
+--- a/amr_firmware/rebe/rebe/perception/lidar.py
++++ b/amr_firmware/rebe/rebe/perception/lidar.py
+@@ -26,12 +26,15 @@ def cluster_scan(ranges, angles, t: float = 0.0, max_range: float = 20.0,
+     gaps = np.linalg.norm(np.diff(pts, axis=0), axis=1) > break_dist
+     starts = np.concatenate([[0], np.nonzero(gaps)[0] + 1])
+     ends = np.concatenate([starts[1:], [len(pts)]])
++    # centroids of every segment at once (the per-segment .mean() loop dominated the time
++    # with ~500 segments per VLP-16 turn on the Orin Nano)
++    n = ends - starts
++    cent = np.add.reduceat(pts, starts, axis=0) / n[:, None]
+     out = []
+-    for s0, e0 in zip(starts, ends):
+-        seg = pts[s0:e0]
+-        if len(seg) < min_points:
++    for s0, e0, c, k in zip(starts, ends, cent, n):
++        if k < min_points:
+             continue
+-        c = seg.mean(axis=0)
+-        ext = float(np.max(np.linalg.norm(seg[:, None, :] - seg[None, :, :], axis=2))) if len(seg) > 1 else 0.0
+-        out.append(LidarCluster(x=float(c[0]), y=float(c[1]), extent=ext, n_points=len(seg), t=t))
++        seg = pts[s0:e0]
++        ext = float(np.max(np.linalg.norm(seg[:, None, :] - seg[None, :, :], axis=2))) if k > 1 else 0.0
++        out.append(LidarCluster(x=float(c[0]), y=float(c[1]), extent=ext, n_points=int(k), t=t))
+     return out
+diff --git a/amr_firmware/rebe/rebe/perception/object_map.py b/amr_firmware/rebe/rebe/perception/object_map.py
+index 9dc7dd6..c2e41e0 100644
+--- a/amr_firmware/rebe/rebe/perception/object_map.py
++++ b/amr_firmware/rebe/rebe/perception/object_map.py
+@@ -30,6 +30,7 @@ class ObjectMap:
+         self.behind_keep = behind_keep
+         self.objects: list[MapObject] = []
+         self._ids = itertools.count()
++        self._xy = None                # (xs, ys) of self.objects, only while update() runs
+ 
+     # ------------------------------------------------------------ update
+     def update(self, detections: list[FusedObject], t: float, x_hat, path: ReferencePath) -> None:
+@@ -37,28 +38,45 @@ class ObjectMap:
+             pts = np.array([[o.x, o.y] for o in detections])
+             loc = body_to_local(pts, x_hat, path)
+             rng = np.hypot(pts[:, 0], pts[:, 1])
+-            for o, (xl, yl), ri in zip(detections, loc, rng):
+-                # far detections are less reliable: heading error grows into lateral error
+-                sig = o.sigma + self.p.sigma_per_meter * ri
+-                self._associate(o, float(xl), float(yl), t, 1.0 / sig**2)
++            self._xy = (np.array([m.x for m in self.objects], float),
++                        np.array([m.y for m in self.objects], float))
++            try:
++                for o, (xl, yl), ri in zip(detections, loc, rng):
++                    # far detections are less reliable: heading error grows into lateral error
++                    sig = o.sigma + self.p.sigma_per_meter * ri
++                    self._associate(o, float(xl), float(yl), t, 1.0 / sig**2)
++            finally:
++                self._xy = None
+         self._prune(t, x_hat, path)
+         self.refresh(path)
+ 
+     def _associate(self, o: FusedObject, x: float, y: float, t: float, w: float) -> None:
+-        best, best_dist = None, self.p.assoc_gate
+-        for m in self.objects:
+-            dist = np.hypot(m.x - x, m.y - y)
+-            if dist < best_dist:
+-                best, best_dist = m, dist
++        # Nearest object inside the gate: all distances at once (same np.hypot, and argmin keeps
++        # the first of equal minima like the old loop's strict '<'). The per-object Python loop
++        # cost ~150 ms per LiDAR turn with the hundreds of objects seen in a cluttered room.
++        cache = self._xy
++        xs, ys = cache if cache is not None else (np.array([m.x for m in self.objects], float),
++                                                  np.array([m.y for m in self.objects], float))
++        best, i = None, -1
++        if len(xs):
++            dist = np.hypot(xs - x, ys - y)
++            dist[np.isnan(dist)] = np.inf
++            i = int(np.argmin(dist))
++            if dist[i] < self.p.assoc_gate:
++                best = self.objects[i]
+         if best is None:
+             m = MapObject(next(self._ids), 0.0, 0.0, o.radius, o.kind, o.confidence, 1, t, t,
+                           weight=w, x=x, y=y)
+             self.objects.append(m)
++            if cache is not None:
++                self._xy = (np.append(xs, x), np.append(ys, y))
+             return
+         # weighted running mean, memory bounded so the estimate can still follow drift
+         W = min(best.weight, self.p.weight_memory * w)
+         best.x = (W * best.x + w * x) / (W + w)
+         best.y = (W * best.y + w * y) / (W + w)
++        if cache is not None:
++            xs[i], ys[i] = best.x, best.y
+         best.weight = W + w
+         best.radius = max(best.radius, o.radius)
+         if o.confidence > best.confidence and o.kind != best.kind:
+diff --git a/amr_firmware/rebe/rebe/perception/velodyne.py b/amr_firmware/rebe/rebe/perception/velodyne.py
+index 155762c..f17d3d5 100644
+--- a/amr_firmware/rebe/rebe/perception/velodyne.py
++++ b/amr_firmware/rebe/rebe/perception/velodyne.py
+@@ -66,28 +66,103 @@ def decode_vlp16_packet(data: bytes):
+     return x, y, z, np.degrees(a)
+ 
+ 
++_FMT_BLOCKS = struct.Struct("<" + "HH96x" * 12)      # (flag, azimuth) of the 12 blocks
++_LASER_IDX = np.tile(np.arange(16), 2)
++
++
++def decode_vlp16_packets(packets):
++    """decode_vlp16_packet() for several packets at once (same arithmetic, element by element).
++    ``packets`` must already be valid (1206 bytes, 0xFFEE flags). Returns one (x, y, z, azimuth_deg)
++    tuple per packet, identical to what decode_vlp16_packet would return for it."""
++    n = len(packets)
++    raw = np.frombuffer(b"".join(bytes(p[:1200]) for p in packets), dtype=np.uint8).reshape(n, 12, _BLOCK)
++    az = (raw[:, :, 2].astype(np.uint16) | (raw[:, :, 3].astype(np.uint16) << 8)).astype(float) / 100.0
++    nxt = np.roll(az, -1, axis=1)
++    nxt[:, -1] = az[:, -1] + (az[:, -1] - az[:, -2])
++    gap = (nxt - az) % 360.0
++    az2 = (az + 0.5 * gap) % 360.0
++    ch = raw[:, :, 4:].reshape(n, 12, 32, 3)
++    dist = (ch[..., 0].astype(np.uint16) | (ch[..., 1].astype(np.uint16) << 8)).astype(float) * 0.002
++    azi = np.concatenate([np.repeat(az[:, :, None], 16, 2), np.repeat(az2[:, :, None], 16, 2)], axis=2)
++    laser = np.broadcast_to(_LASER_IDX, (n, 12, 32))
++    ok = dist > 0.0
++    d, a, l = dist[ok], np.radians(azi[ok]), laser[ok]
++    x = d * _COS_W[l] * np.cos(a)
++    y = -d * _COS_W[l] * np.sin(a)
++    z = d * _SIN_W[l]
++    deg = np.degrees(a)
++    cut = np.cumsum(ok.reshape(n, -1).sum(axis=1))[:-1]
++    return list(zip(np.split(x, cut), np.split(y, cut), np.split(z, cut), np.split(deg, cut)))
++
++
+ class Vlp16Assembler:
+-    """Accumulates packets and returns a full 360 deg rotation when the azimuth wraps."""
++    """Accumulates packets and returns a full 360 deg rotation when the azimuth wraps.
++
++    Decoding every packet on arrival cost ~0.46 ms each (~35 ms per turn) on the Orin Nano and,
++    sharing the GIL with the rest of the program, the LiDAR fell to ~5 Hz. Now each packet only
++    has its 12 block azimuths read (one struct call); packets are decoded in one vectorized batch
++    when the turn is about to wrap (or anything odd happens), and then go through exactly the same
++    per-packet logic as before, so the output is identical.
++    """
++
++    _ZONA = 35500          # [0.01 deg] from 355 deg on, decode packet by packet until the turn closes
+ 
+     def __init__(self):
+         self._pts = []
+         self._last_az = None
++        self._raw = []
++        self._last_blk = None
++        self._pendiente = False
+ 
+     def add(self, data: bytes):
+-        dec = decode_vlp16_packet(data)
+-        if dec is None:
++        if len(data) != PACKET_SIZE:
++            return None
++        v = _FMT_BLOCKS.unpack_from(data)
++        if any(f != 0xEEFF for f in v[0::2]):
+             return None
++        az = v[1::2]
++        prev = self._last_blk if self._last_blk is not None else az[0]
++        salto = az[0] < prev - 18000 or any(b < a - 18000 for a, b in zip(az, az[1:]))
++        self._last_blk = az[-1]
++        self._raw.append(data)
++        if salto or az[-1] >= self._ZONA:
++            self._pendiente = True
++        if not self._pendiente:
++            return None
++        out = None
++        for dec in decode_vlp16_packets(self._raw):
++            r = self._add_decoded(dec)
++            if r is not None:
++                out = r
++                self._pendiente = False
++        self._raw = []
++        return out
++
++    def _add_decoded(self, dec):
+         x, y, z, az = dec
+         out = None
+         first = float(az[0]) if az.size else None
+         if first is not None and self._last_az is not None and first < self._last_az - 180.0:
+-            out = np.column_stack([np.concatenate(p) for p in zip(*self._pts)]) if self._pts else None
+-            self._pts = []
+-        self._pts.append((x, y, z))
++            out = self._flush()
++        # One packet spans ~4.6 deg, so the 360->0 wrap usually falls INSIDE a packet;
++        # checking only between packets missed ~11 of every 12 turns (1 Hz instead of 10).
++        jumps = np.flatnonzero(np.diff(az) < -180.0) if az.size > 1 else ()
++        if len(jumps):
++            k = int(jumps[0]) + 1
++            self._pts.append((x[:k], y[:k], z[:k]))
++            out = self._flush()
++            self._pts.append((x[k:], y[k:], z[k:]))
++        else:
++            self._pts.append((x, y, z))
+         if az.size:
+             self._last_az = float(az[-1])
+         return out
+ 
++    def _flush(self):
++        out = np.column_stack([np.concatenate(p) for p in zip(*self._pts)]) if self._pts else None
++        self._pts = []
++        return out
++
+ 
+ @dataclass
+ class CloudFilter:
+diff --git a/amr_firmware/rebe/tests/conftest.py b/amr_firmware/rebe/tests/conftest.py
+new file mode 100644
+index 0000000..479d597
+--- /dev/null
++++ b/amr_firmware/rebe/tests/conftest.py
+@@ -0,0 +1,27 @@
++"""Configuración común de las pruebas de rebe.
++
++El 2026-12-04 el planeador pasó al modo de DOS carriles (`two_lanes: true` en tuning.yaml:
++circular por el carril derecho y rebasar por el izquierdo). Estas pruebas se escribieron
++para el modo de UN carril centrado y fallaban solo por eso (p. ej. esperaban la candidata
++central en d = 0). Aquí se corren con `two_lanes=False`, sin tocar el código del carro
++ni tuning.yaml. Las pruebas del modo de dos carriles deben pedirlo explícitamente con
++`dos_carriles(P)` (abajo).
++"""
++import rebe.config as _cfg
++
++_load_default_params_original = _cfg.load_default_params
++
++
++def _un_carril(**overrides):
++    P = _load_default_params_original(**overrides)
++    P.planner.two_lanes = False
++    return P
++
++
++_cfg.load_default_params = _un_carril
++
++
++def dos_carriles(P):
++    """Para pruebas nuevas del modo de dos carriles: regresa P con two_lanes=True."""
++    P.planner.two_lanes = True
++    return P
