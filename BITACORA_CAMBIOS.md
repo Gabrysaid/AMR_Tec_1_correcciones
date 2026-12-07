@@ -274,3 +274,30 @@ Formato: fecha-hora · equipo · qué · cómo deshacerlo.
 - Los logs de `autonomo_logs/` **no** se incluyeron.
 - **No se hizo push.** La rama queda "ahead 3": el commit `c2cacac` de José Alfredo, que ya estaba sin subir, más estos dos.
 - Deshacer, conservando los cambios en el disco: `git reset --soft c2cacac`
+
+### 2026-12-06 ~22:50 · traxxas-desktop · Últimos arreglos antes de la prueba en el estacionamiento
+- El LiDAR volvió (estaba descargado): 600 RPM, ~720 paquetes/s.
+- `git fetch origin` en la Jetson: solo actualizó las referencias remotas; nadie más había subido cambios a `fase1-sin-can`.
+- Verificación en modo sombra de 60 s con todo conectado: **15/15 OK** (LiDAR 9–10 Hz, cámara 11.5 Hz, motor 4 ms, freno 24 ms, dirección 5 ms).
+- Hallazgo: un segundo Ctrl+C durante el cierre interrumpía el bloque de cierre a la mitad, con dos errores en pantalla. El `finally` igual mandaba el paro.
+  - `examples/correr_autonomo67.py`: el `finally` ignora más Ctrl+C antes de mandar el paro y cerrar.
+- Perfilador: la revisión de choques del planeador (`rebe/planning/collision.py`, `check_objects`) era la parte más lenta del control.
+  - Ahora calcula `sqrt(dx*dx+dy*dy)` directo en lugar de `np.linalg.norm` sobre un arreglo de 4 dimensiones.
+  - Comparado en 400 casos aleatorios: **idéntico bit a bit**, de 3.5 a 1.4 ms por llamada.
+- Commit en la Jetson: `ce8e7c3` rebe: revisión de choques 2.5x más rápida y cierre robusto ante doble Ctrl+C.
+
+### 2026-12-06 ~23:00 · traxxas-desktop · **Calibración de dirección** (la rama de la Jetson no tenía el PR #26)
+- Hallazgo: la copia de la Jetson salió de `fase1-sin-can` y **no tenía los PRs #26–#29 de `main`**. En particular, el #26 calibró la dirección con mediciones en el carro. La Jetson seguía con centro 55 %, ganancias -122/-100 %/rad y ±0.45 rad. Habría girado ~la mitad de lo que el programa cree.
+- Además, `examples/prueba_sombra.py` (`construir_parametros`) **fijaba ±0.45 rad por encima de vehicle.yaml**, y `correr_autonomo67.py` usa esa función, también en modo real.
+- Cambios: `vehicle.yaml` con delta_max 0.22, delta_min -0.18, steer_c0 52, k_left -231.2, k_right -261.1 (valores del PR #26), throttle_t0 se queda en 50; `prueba_sombra.py` con DELTA_MAX 0.22/0.18 y centro 52. Se verificó que el modo real usa esos valores.
+- Respaldos: `~/respaldos_firmware/vehicle.yaml.respaldo_claude_20261206`, `prueba_sombra.py.antes_direccion_20261206`, `test_modules.py/test_master_fb_heartbeat.py/conftest.py.antes_direccion_20261206`.
+- Pruebas: `test_mapping` y `test_large_steering_mismatch` se actualizaron a la dirección medida. Las 4 pruebas de **curvas de 90°** se marcaron xfail en `conftest.py`: el **radio mínimo real es ~6.3 m a la izquierda y ~7.7 m a la derecha** (9 y 11 m con eta 0.7). Resultado: **80 pasan, 4 xfail, 0 fallas**. Modo sombra: 15/15 OK.
+- Commit en la Jetson: `f14ec9c`. Rama local `fase1-sin-can` = c2cacac (José Alfredo, sin subir) + 77d3a38 + 5d6cfcb + ce8e7c3 + f14ec9c.
+
+### 2026-12-06 ~23:20 · GitHub · Fork y PR (PR pendiente: lo publica el usuario)
+- Se descubrió que `fase1-sin-can` ya se había unido a `main` (PR #29) y se borró del remoto. La cuenta Gabrysaid solo puede leer `dsosa114/AMR_Tec_1`.
+- Se creó el **fork público** `Gabrysaid/AMR_Tec_1` (el original es público).
+- Rama del PR armada en la Jetson con `git worktree` en `/tmp/wt_pr` desde `origin/main` y los 4 commits (el conflicto en vehicle.yaml se resolvió con la versión final de la Jetson). **80 pasan, 4 xfail.** La copia del carro no se tocó.
+- Los parches se aplicaron en un clon local del fork (`…/scratchpad/fork_amr`, rama `correcciones-autonomo67`), encima del `main` más nuevo (d1e8784, PR #32), y aplicaron limpio.
+- **El push y la creación del PR los bloqueó el modo automático** (requiere publicar en el repo del equipo). Texto del PR listo en `~/PR_autonomo67.md`.
+- El commit de José Alfredo (c2cacac, resolución de cámara) **no** va en el PR.
