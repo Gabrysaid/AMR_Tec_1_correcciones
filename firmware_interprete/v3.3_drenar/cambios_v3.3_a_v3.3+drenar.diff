@@ -1,0 +1,26 @@
+176a177,180
+> #define CAN_TX_PAUSA_US 0     // v3.3+drenar: pausa opcional entre tramas CAN propias ("PAUSA <us>")
+> volatile unsigned int canTxPausaUs = CAN_TX_PAUSA_US;   // ajustable con "PAUSA <us>" (0-1000)
+> volatile bool canDrenarEntreTx = true;   // v3.3+pausa: leer RX pendiente entre tramas propias ("DRENAR ON/OFF")
+> void leerCANEntrante();                  // declarada más abajo
+361a366,371
+>   // v3.3+drenar (Claude, 2026-12-06): pausa opcional (0 por defecto) y lectura de lo recibido
+>   // entre tramas propias, para no perder las respuestas de los nodos (ver abajo).
+>   if (canTxPausaUs) delayMicroseconds(canTxPausaUs);
+>   // El MCP2515 solo guarda 2 tramas recibidas: mientras se mandan las 8 propias, las
+>   // respuestas de los nodos (0x301/0x311/0x321...) llenaban los 2 buffers y se perdían.
+>   if (canDrenarEntreTx) leerCANEntrante();
+1169a1180,1188
+>   if (s == "DRENAR ON")  { canDrenarEntreTx = true;  usbOut.println(F("OK DRENAR ON"));  return; }
+>   if (s == "DRENAR OFF") { canDrenarEntreTx = false; usbOut.println(F("OK DRENAR OFF")); return; }
+>   if (s.startsWith("PAUSA ")) {           // v3.3+pausa: ajuste de la pausa entre tramas CAN
+>     long us = s.substring(6).toInt();
+>     if (us < 0 || us > 1000) { usbOut.println(F("ERR PAUSA <us> fuera de rango (0-1000)")); return; }
+>     canTxPausaUs = (unsigned int)us;
+>     usbOut.print(F("OK PAUSA ")); usbOut.println(canTxPausaUs);
+>     return;
+>   }
+1298c1317
+<   usbOut.println(F("AMR1 interprete_can v3.3 (telemetria USB + sensores + watchdog serial)"));
+---
+>   usbOut.println(F("AMR1 interprete_can v3.3+drenar (telemetria USB + sensores + watchdog serial)"));
