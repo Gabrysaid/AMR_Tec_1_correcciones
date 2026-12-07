@@ -266,3 +266,11 @@ Formato: fecha-hora · equipo · qué · cómo deshacerlo.
 ### 2026-12-06 ~22:30 · GitHub · Respaldo de todos los cambios en el GitHub del usuario (con permiso)
 - Repositorio **privado** nuevo: `Gabrysaid/AMR_Tec_1_correcciones`, con README explicado, esta bitácora (contraseña omitida), `cambios.patch` (comprobado: aplica limpio sobre c2cacac), archivos corregidos y originales, fuente y .uf2 de la v3.3+drenar, respaldos de firmware comprimidos y el diff del .bashrc.
 - **No se tocó** el repo del equipo ni el del profe; en la Jetson los cambios siguen sin commit.
+
+### 2026-12-06 ~22:40 · traxxas-desktop · Commits en el repo del equipo (con permiso: "ponle el commit")
+- Repo `~/Workspaces/AMR_Tec_1`, rama `fase1-sin-can`. Autor de ambos: `Gabrysaid`, puesto con `git -c` solo en el comando; **no se cambió** la configuración git de la Jetson, que sigue a nombre de José Alfredo.
+  - `77d3a38` rebe: LiDAR a 10 Hz, cámara en la verificación y pruebas arregladas (los 7 archivos).
+  - `5d6cfcb` firmware: Feather intérprete v3.3+drenar. Carpeta nueva `amr_firmware/rebe/firmware/interprete_v3.3_drenar/` con `main.cpp` y el diff.
+- Los logs de `autonomo_logs/` **no** se incluyeron.
+- **No se hizo push.** La rama queda "ahead 3": el commit `c2cacac` de José Alfredo, que ya estaba sin subir, más estos dos.
+- Deshacer, conservando los cambios en el disco: `git reset --soft c2cacac`

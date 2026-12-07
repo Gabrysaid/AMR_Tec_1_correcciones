@@ -6,7 +6,7 @@ previa. Este repositorio **no reemplaza** al del equipo (`dsosa114/AMR_Tec_1`): 
 explica por qué se hicieron y cómo aplicarlos o deshacerlos.
 
 > Base: repo `AMR_Tec_1`, rama `fase1-sin-can`, commit `c2cacac`.
-> En la Jetson los cambios siguen **sin commit** (`git status` los muestra como modificados).
+> En la Jetson ya tienen commit (`77d3a38` y `5d6cfcb`, rama `fase1-sin-can`), pero **sin push** al repo del equipo.
 
 ---
 
@@ -165,7 +165,7 @@ sudo picotool load -v -x respaldos_firmware/<archivo>.bin -t bin -o 0x10000000
   la reactiva.
 
 ## Pendientes
-1. **Hacer commit** de los cambios en la Jetson, o aplicar `cambios.patch` en el repo del equipo,
+1. **Hacer push** de los commits `77d3a38` y `5d6cfcb` (rama `fase1-sin-can`) al repo del equipo,
    cuando el equipo los revise.
 2. El "25 % de errores CAN" que reporta la Feather **no es una falla**: la librería cuenta como
    error los mensajes que pierden la arbitración y luego se reenvían bien.
