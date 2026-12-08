@@ -7,6 +7,7 @@
 VEL=${VEL:-0.5}; DIST=${DIST:-15}
 source /opt/ros/humble/setup.bash; export ROS_DOMAIN_ID=7
 cd ~/Workspaces/AMR_Tec_1/amr_firmware/rebe
+av=""; while [ ! -e /dev/interprete ]; do [ -z "$av" ] && echo "(sin /dev/interprete: ¿Feather conectada y encendida? esperando...)" && av=1; sleep 2; done
 echo "=== Esperando el control: CH4 en AUTO (centro) + CH3 sostenido + CH5 enable (2 s seguidos) ==="
 python3 - <<'PY' || { echo "Cancelado."; [ "$EN_BUCLE" = 1 ] || read -p "Enter para cerrar"; exit 1; }
 import json, serial, sys, time

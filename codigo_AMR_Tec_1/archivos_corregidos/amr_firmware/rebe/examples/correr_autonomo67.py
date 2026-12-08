@@ -769,6 +769,11 @@ class FuenteLocal:
 # Programa
 # =============================================================================
 def construir(args):
+    # Relación motor:rueda del encoder (2026-12-08): prueba_sombra.py la deja en 1.0 (PENDIENTE; sus
+    # pruebas usan logs sintéticos hechos con 1.0). Estimada con LiDAR (38 m / 820915 pulsos en 3
+    # corridas) y con el EKF: ~3.85. Con 1.0 el encoder marcaba ~4x la velocidad y el EKF lo
+    # descartaba -> tirones y volantazos. Medir con cinta: ~/medir_relacion_engranes.py
+    ps.RELACION_ENGRANES = float(os.environ.get("RELACION_ENGRANES", "3.85"))
     P = ps.construir_parametros()
     # construir_parametros() fija los mapas de actuadores con constantes de prueba_sombra.py;
     # aquí mandan los de rebe/config/vehicle.yaml (ahí está throttle_t0 = 45 medido en banco)
@@ -780,6 +785,12 @@ def construir(args):
         P.mapping.throttle_t0 = float(os.environ["ACEL_T0"])
     P.hardware.port = args.puerto
     P.hardware.deadline = DEADLINE_HW_S
+    # Manejo más suave (2026-12-08; SUAVE=0 = antes): penaliza más los cambios rápidos de dirección,
+    # aprieta menos el regreso al centro y retoma 1 s después de que se quita un obstáculo (antes 2 s).
+    if os.environ.get("SUAVE", "1") == "1":
+        P.mpc.r_ddelta = float(os.environ.get("MPC_R_DDELTA", "20.0"))
+        P.mpc.q_d = float(os.environ.get("MPC_Q_D", "1.0"))
+        P.planner.t_clear = float(os.environ.get("T_CLEAR", "1.0"))
     if args.v_crucero is not None:
         P.planner.v_cruise = args.v_crucero
     if args.modo == "sombra":
@@ -878,6 +889,33 @@ def main(fuente=None, modos=("simulacion", "sombra", "real"), monitor_defecto=IP
             ds[k] = dp
             return ds
         master.behavior.lattice.terminal_offsets = _abanico
+    # Esquivar estando parado (2026-12-08, usuario: "que no tenga que detenerse cada que detecta un
+    # obstáculo"): en STOP/WAIT el comportamiento original solo reanuda cuando el camino recto queda
+    # libre. Ahora, tras ESQUIVAR_PARADO_S detenido, si hay una trayectoria VIABLE (sin choque, curva
+    # posible), la toma para rodear el obstáculo. ESQUIVAR_PARADO_S=0 lo apaga.
+    _esq_s = float(os.environ.get("ESQUIVAR_PARADO_S", "1.0"))
+    if _esq_s > 0:
+        _bh = master.behavior
+        _stopped_orig = _bh._step_stopped
+
+        def _step_stopped_esquiva(t, x_hat, path, world, d_pref, cands, info, extra=None):
+            out = _stopped_orig(t, x_hat, path, world, d_pref, cands, info, extra)
+            st_ = str(getattr(out, "state", ""))
+            if st_.endswith("WAIT") or st_.endswith("STOP"):
+                if getattr(_bh, "_parado_desde", None) is None:
+                    _bh._parado_desde = t
+                viables = [c for c in (cands or []) if c.feasible]
+                if (viables and t - _bh._parado_desde >= _esq_s and float(x_hat[V]) < 0.1
+                        and getattr(_bh, "turn", None) is None):
+                    best = min(viables, key=lambda c: c.cost)
+                    _bh._parado_desde = None
+                    _bh._clear_since = None
+                    print(">> esquiva desde parado: rodea el obstáculo (candidata %d)" % best.index, flush=True)
+                    return _bh._start(best, cands, info)
+            else:
+                _bh._parado_desde = None
+            return out
+        _bh._step_stopped = _step_stopped_esquiva
     _wv_orig = master.world_view
     _carril_der = float(os.environ.get("CARRIL_DERECHA", "1.75"))
     _min_orilla = float(os.environ.get("CARRIL_MIN_ORILLA", "1.5"))
@@ -1177,6 +1215,14 @@ _diag_t = [-1e9]
 
 def _paso_diag(self, t):
     st = _paso_orig(self, t)
+    if os.environ.get("PRUEBA_OBSTACULO") and t > 12 and not getattr(_paso_diag, "_po", False) and hasattr(self.hw, "sim"):
+        _paso_diag._po = True                       # simulación: obstáculo de golpe 3.5 m enfrente
+        from rebe.sim.simulator import WorldObject
+        _dob = float(os.environ.get("PRUEBA_OBSTACULO"))
+        with self.hw.lock:
+            sm = self.hw.sim
+            sm.objects.append(WorldObject(sm.X + _dob * math.cos(sm.psi), sm.Y + _dob * math.sin(sm.psi), 0.35, OBSTACLE))
+        print(">> PRUEBA: obstáculo puesto %.1f m enfrente" % _dob, flush=True)
     if os.environ.get("PRUEBA_REALINEAR") and t > 6 and not getattr(_paso_diag, "_pr", False):
         _paso_diag._pr = True
         self.m.ekf.x[EPSI] += float(os.environ.get("PRUEBA_GIRO", "0.6"))   # simula un giro grande
