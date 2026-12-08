@@ -1,4 +1,173 @@
-# AMR Tec 1: correcciones del 6 de diciembre de 2026
+# AMR Tec 1 — correcciones y modo autónomo (Gabrysaid)
+
+Repositorio con **todas las correcciones** hechas al carro autónomo AMR Tec 1 (Tec Puebla) entre el
+5 y el 8 de diciembre de 2026, para correr el programa autónomo `correr_autonomo67.py` en la Jetson
+del carro. El repositorio del equipo/profesor (`dsosa114/AMR_Tec_1`) **no se tocó**: aquí están los
+archivos, los parches, el firmware y la bitácora completa para revisarlos o aplicarlos.
+
+> Bitácora detallada (cada cambio, por qué y cómo deshacerlo): [`BITACORA_CAMBIOS.md`](BITACORA_CAMBIOS.md)
+
+---
+
+## 1. Uso rápido (operador)
+
+1. Encender en orden: **USB → 12 V → 24 V → 48 V** (apagar: 48 → 24 → 12).
+2. Prender la Jetson `traxxas-desktop`. A los ~15 s el servicio `amr-autonomo` deja el programa
+   **esperando el control** (no se mueve nada).
+3. Con el control:
+
+| CH4 (palanca de modo) | Modo | Pantalla de la Feather |
+|---|---|---|
+| **Arriba** (o abajo) | **Manual**: se maneja con el control | `SERIAL` (o `FRENO` sin CH5) |
+| **En medio** | **Autónomo**: la Jetson maneja | `AUTO` |
+
+4. **Arrancar autónomo:** CH4 **arriba → en medio** con el **hombre muerto (CH3) sostenido** y CH5
+   en enable, 2 s. Ese gesto también rearma el watchdog (ya no hace falta nadie en la terminal).
+5. **Detener:** CH4 arriba **o** soltar el hombre muerto (paro del firmware, siempre funciona).
+6. **Corregir el rumbo a mitad de corrida:** CH4 arriba, apuntar el carro con el control, CH4 en
+   medio → toma como "adelante" hacia donde quedó apuntando.
+
+Ver en vivo desde la Jetson: `tmux attach -t autonomo` (salir sin cerrar: `Ctrl+b` y luego `d`).
+En esa ventana: `p`+Enter = parada suave, `r`+Enter = rearmar, `q`+Enter = paro de emergencia.
+
+---
+
+## 2. Qué hace el modo autónomo
+
+- Va derecho a **0.5 m/s**, por el **carril derecho**: 1.75 m a la derecha del centro (sin conos el
+  "centro" es donde arrancó), nunca a menos de 1.5 m de la fila derecha de conos.
+- **Conos = referencia** del carril (corredor suave): no lo frenan; el corredor solo orienta.
+- **Personas / objetos = obstáculos**: frena o los esquiva. Solo cuenta lo que está **más adelante
+  de la defensa delantera**; lo de los lados y atrás se ignora (no se puede chocar avanzando).
+- **Cono vs. persona por altura (LiDAR):** un cluster con puntos a más de **0.8 m** sobre el piso
+  (persona, auto, poste) **siempre** es obstáculo, aunque la cámara diga "cono".
+- **Mapa siempre actualizado:** obstáculos no vistos en 1 s y conos no vistos en 3 s se borran.
+- **Se reacomoda solo:** si queda muy girado y ninguna trayectoria le da por la curva (sin nada con
+  qué chocar), toma su orientación actual como nuevo "adelante".
+- Retoma solo ~2 s después de que se quita lo que lo detuvo.
+- Usa **marcha alta**, igual que como se maneja con el control.
+
+### Variables de entorno (en `~/autonomo_servicio.sh` de la Jetson)
+
+| Variable | Valor | Qué hace |
+|---|---|---|
+| `VEL` | 0.5 | velocidad de crucero [m/s] |
+| `DIST` | 0 | parar tras N metros (0 = sin límite) |
+| `DURACION` | 3600 | duración máxima de una corrida [s] |
+| `FORZAR` | 1 | arranca aunque fallen chequeos *no de seguridad* (p. ej. sin conos) |
+| `CONOS_SOLO_CAMARA` | 0 | 1 = solo es cono lo que confirma la cámara |
+| `CARRIL_DERECHA` | 1.75 | metros a la derecha del centro (0 = centro) |
+| `CARRIL_MIN_ORILLA` | 1.5 | distancia mínima a la fila derecha de conos |
+| `IGNORAR_HASTA_FRENTE` | 1.8 | eje trasero → defensa delantera [m] |
+| `OLVIDO_OBST` / `OLVIDO_CONO` | 1.0 / 3.0 | segundos para olvidar lo que ya no se ve |
+| `CONOS_SON_OBSTACULO` | (no) | 1 = los conos vuelven a frenar |
+| `CORREDOR_ESTRICTO` | (no) | 1 = prohibido salirse del corredor |
+| `ABANICO_CORREDOR` | (no) | 1 = trayectorias solo dentro del corredor (antes) |
+| `AUTO_REACOMODO` | 1 | 0 = no se reacomoda solo |
+| `REALINEAR_EN_GESTO` | 1 | 0 = el gesto de CH4 no cambia el "adelante" |
+| `MARCHA_ALTA` | 1 | 0 = marcha baja |
+| `PULSO_REVERSA_S` | 0.6 | pulso de reversa con acelerador 0 al rearmar (0 = apagado) |
+| `ACEL_T0` | (vehicle.yaml) | umbral del acelerador para esta corrida [%] |
+
+Después de editar: `sudo systemctl restart amr-autonomo`.
+
+---
+
+## 3. Hardware y red
+
+| Equipo | Dato |
+|---|---|
+| Jetson Orin Nano `traxxas-desktop` | 192.168.1.100, usuario `traxxas`, L4T R36.4.7, ROS 2 Humble, `ROS_DOMAIN_ID=7` |
+| Jetson `ds-j2` | 192.168.1.101, usuario `devel-ds` |
+| Velodyne VLP-16 | 192.168.1.201, UDP 2368 |
+| Laptop en el switch | 192.168.1.50 (perfil NetworkManager `AMR-switch`), servidor de hora chrony |
+| Feather RP2040 CAN "intérprete" | `/dev/interprete`, firmware **v3.7** |
+| Nodo tren motriz | Feather CAN, firmware "TREN MOTRIZ v2.5" |
+
+IDs CAN: 0x100 dirección, 0x200 freno, 0x210 emergencia, 0x300 acelerador, 0x310 relé,
+0x320 reversa, 0x330 marcha alta; ecos 0x101/0x201/0x301/0x311/0x321; sensores 0x400–0x404.
+
+Canales del radio: CH1 acelerador, CH2 dirección, CH3 hombre muerto (sostenido ≤ 1500),
+CH4 modo, CH5 enable, CH7 marcha/reversa.
+
+---
+
+## 4. Firmware del intérprete (Feather) — `firmware/`
+
+| Versión | Cambio |
+|---|---|
+| v3.1 | diagnóstico, OLED en el core 1 |
+| v3.3 (+pausa, +drenar) | watchdog serial de 250 ms que se engancha hasta `WD 0`; no perder respuestas CAN |
+| v3.4 | CH4 manda siempre (override RC); reversa hasta 80 % PWM |
+| v3.5 | la pantalla dice `AUTO` en modo Jetson |
+| v3.6 | **CH4 en medio = AUTO, extremos = manual**; pantalla manual = `SERIAL` |
+| v3.7 | **cuadros SBUS perdidos** (bit 0x04) 50 seguidos ≈ 0.5 s = señal perdida → frena. Antes, si el receptor perdía el control en modo "mantener", seguía con la última posición. Telemetría `radio.perd` / `radio.perdTot` |
+
+Flashear (en la Jetson; **respaldar antes** con `picotool save -a`):
+```bash
+python3 -c "import serial; s=serial.Serial('/dev/interprete',1200); s.close()"   # BOOTSEL
+sudo picotool load -v -x interprete.ino.uf2
+# después de flashear, reiniciar normal (a veces arranca sin leer el radio):
+python3 -c "import serial; s=serial.Serial('/dev/interprete',1200); s.close()"; sudo picotool reboot
+```
+`picotool`: `~/.arduino15/packages/rp2040/tools/pqt-picotool/5.0.0-9576866/picotool`.
+Compilar: `arduino-cli compile --fqbn rp2040:rp2040:adafruit_feather_can --output-dir out interprete`.
+
+---
+
+## 5. Archivos de este repositorio
+
+- `codigo_AMR_Tec_1/archivos_corregidos/` — archivos del repo del equipo **ya corregidos**, con la
+  misma ruta que en `AMR_Tec_1` (versión final del 8 de diciembre).
+- `codigo_AMR_Tec_1/archivos_originales/` — los mismos archivos antes de los cambios.
+- `codigo_AMR_Tec_1/cambios.patch` — cambios del 6 de diciembre (base `c2cacac`, rama `fase1-sin-can`).
+- `codigo_AMR_Tec_1/cambios_7-8dic.patch` — cambios del 7 y 8 de diciembre, encima del commit `f14ec9c`
+  de la Jetson (`git apply cambios_7-8dic.patch`).
+- `firmware_interprete/v3.3_drenar … v3.7/` — fuente (`main.cpp`), diff contra la versión anterior y `.uf2`.
+- `respaldos_firmware/` — copias completas de la flash de las Feather antes de cada cambio del equipo.
+- `jetson_config/` — `autonomo_con_control.sh` y `autonomo_servicio.sh` (van en `~` de `traxxas`),
+  `amr-autonomo.service` (va en `/etc/systemd/system/`) y el diff del `.bashrc`.
+- `BITACORA_CAMBIOS.md` — todo lo que se cambió en las Jetson, con cómo deshacerlo.
+
+### Instalar el servicio en una Jetson nueva
+```bash
+cp jetson_config/autonomo_con_control.sh jetson_config/autonomo_servicio.sh ~/
+chmod +x ~/autonomo_servicio.sh
+sudo cp jetson_config/amr-autonomo.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now amr-autonomo
+```
+
+---
+
+## 6. Problemas conocidos y diagnóstico
+
+- **El motor recibe acelerador pero el carro no avanza** (`physical_stop`). Al cambiar a marcha alta
+  (como con el control) debería desaparecer; si vuelve: CH4 arriba → mover un poco con el control
+  (adelante/reversa) → CH4 en medio. Si ni con el control avanza: apagar y prender los 48 V.
+  Revisar LED de código de falla del controlador del motor y voltaje (litio 48 V: llena ≈ 54.6 V).
+- **"radio=NO"**: la Feather no recibe el control (control apagado/lejos/sin enlace). Con v3.7 eso
+  frena el carro (correcto).
+- **Dirección con volantazos** (de 1 % a 99 %): falta afinar el control (pendiente).
+- **Algo bajo y delgado** (< 0.8 m, ancho de cono: mochila, perro chico) se toma como cono y no frena.
+- Logs de cada corrida en la Jetson: `~/Workspaces/AMR_Tec_1/amr_firmware/rebe/autonomo_logs/<fecha>_real/`
+  (`enlace.jsonl` = telemetría completa de la Feather, `pasos.csv` = estado del control).
+- Diagnóstico en vivo: líneas `DIAG` (por qué está detenido; `CHOCA` = con qué choca cada trayectoria).
+
+---
+
+## 7. Servicio `amr-autonomo` (Jetson)
+
+```bash
+systemctl status amr-autonomo          # estado
+sudo systemctl restart amr-autonomo    # reiniciar (tras cambiar variables)
+sudo systemctl disable --now amr-autonomo   # desactivar
+tmux attach -t autonomo                # ver en vivo
+```
+
+---
+
+# Historial: correcciones del 6 de diciembre de 2026
+
 
 Correcciones hechas en la Jetson del carro (**traxxas-desktop**, Orin Nano) y en la placa
 **Feather intérprete** para que el programa autónomo (`correr_autonomo67.py`) pase su verificación

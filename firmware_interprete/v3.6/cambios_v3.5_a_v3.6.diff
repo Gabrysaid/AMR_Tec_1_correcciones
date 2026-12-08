@@ -1,0 +1,33 @@
+206,207c206,207
+< #define CH4_RC_MAX       40
+< #define CH4_AUTO_MIN     50   // ≥ +50  → AUTO
+---
+> #define CH4_AUTO_MAX     40   // v3.6: |CH4| <= 40 (centro) -> AUTO
+> #define CH4_RC_MIN       50   // v3.6: |CH4| >= 50 (arriba o abajo) -> MANUAL
+804c804
+<   j.add("{\"t\":%lu,\"fw\":\"3.5\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+---
+>   j.add("{\"t\":%lu,\"fw\":\"3.6\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+976c976
+<   else                              display.print(F("  LIVE   "));
+---
+>   else                              display.print(F(" SERIAL  "));   // v3.6: manual con el control
+1119,1123c1119,1122
+<   // v3.4 (2026-12-07, a pedido del equipo): CH4 en +100 ("AUTO" en el control) = la Jetson maneja
+<   // (modo SERIAL); CH4 en el centro o en -100 = MANUAL (RC). Poner CH4 en manual SIEMPRE devuelve
+<   // el control al operador, aunque la Jetson haya mandado MODE SERIAL por USB (antes, con modoUSB,
+<   // el Feather ignoraba CH4 mientras corría el programa y solo el hombre muerto lo detenía).
+<   if (ch4pct <= CH4_RC_MAX) {
+---
+>   // v3.6 (2026-12-08, a pedido del equipo): CH4 en el CENTRO = AUTO (la Jetson maneja, modo SERIAL
+>   // interno); CH4 en CUALQUIER extremo (arriba o abajo) = MANUAL con el control (RC). Entre 40 y 50 %
+>   // no cambia nada (histéresis). Poner un extremo SIEMPRE devuelve el control al operador.
+>   if (ch4pct >= CH4_RC_MIN || ch4pct <= -CH4_RC_MIN) {
+1129c1128
+<   if (ch4pct >= CH4_AUTO_MIN && modoCtrl != MODO_SERIAL) ponerModo(MODO_SERIAL);
+---
+>   if (abs(ch4pct) <= CH4_AUTO_MAX && modoCtrl != MODO_SERIAL) ponerModo(MODO_SERIAL);
+1322c1321
+<   usbOut.println(F("AMR1 interprete_can v3.5 (CH4 +100=Jetson AUTO, 0/-100=manual) (telemetria USB + sensores + watchdog serial)"));
+---
+>   usbOut.println(F("AMR1 interprete_can v3.6 (CH4 centro=Jetson AUTO, extremos=manual SERIAL) (telemetria USB + sensores + watchdog serial)"));

@@ -31,8 +31,8 @@ VOLADIZO_TRASERO = 0.315         # eje trasero -> defensa trasera [m]   (malla d
 VOLADIZO_DELANTERO = 1.685       # eje trasero -> defensa delantera [m] (malla del chasis)
 ANCHO_VEHICULO = 1.17            # sobre las ruedas delanteras [m] (carrocería 1.12; para colisiones)
 ALTURA_AMR = 0.62                # altura de la carrocería sobre el piso [m] (documentación)
-DELTA_MAX_IZQUIERDA = 0.45       # ángulo máx. de rueda a la izquierda [rad]  PENDIENTE
-DELTA_MAX_DERECHA = 0.45         # ángulo máx. de rueda a la derecha [rad] (magnitud)  PENDIENTE
+DELTA_MAX_IZQUIERDA = 0.22       # ángulo máx. de rueda a la izquierda [rad]  (medido, PR #26; = vehicle.yaml)
+DELTA_MAX_DERECHA = 0.18         # ángulo máx. de rueda a la derecha [rad] (magnitud)  (medido, PR #26; = vehicle.yaml)
 VEL_MAX_DIRECCION = 0.35         # velocidad máx. del servo de dirección [rad/s]  PENDIENTE
 TAU_DIRECCION = 0.30             # constante de tiempo del servo [s]       PENDIENTE
 RETARDO_ACTUACION = 0.15         # comando -> movimiento [s]               PENDIENTE
@@ -59,7 +59,7 @@ SIGNO_YAW = -1
 USAR_HEADING_IMU = True          # el modo NDOF usa magnetómetro: puede saltar cerca del motor
 
 # Mapeo a porcentajes (solo para registrar lo que se HABRÍA enviado)   PENDIENTE
-DIRECCION_CENTRO_PCT = 55.0      # % de dirección con las ruedas rectas (calibración del firmware)
+DIRECCION_CENTRO_PCT = 52.0      # % de dirección con las ruedas rectas (medido 2026-12-02, PR #26; = vehicle.yaml)
 ACEL_T0_PCT, ACEL_KT, ACEL_KTV = 50.0, 20.0, 10.0   # acel% = t0 + kt*a + ktv*v  (igual que rebe/config/vehicle.yaml, 2026-12-06)
 FRENO_B0_PCT, FRENO_KB = 40.0, 20.0                 # freno% = b0 + kb*(a_coast - a)
 
@@ -75,7 +75,7 @@ PUERTO_UDP_PERCEPCION = 5005     # para "udp": JSON {"camera":[...], "lidar":[..
 PERCEPCION_VIRTUAL_HZ = 10.0
 VIRTUAL_CORRIGE_EKF = True       # los conos virtuales acotan la incertidumbre lateral como lo harían
                                  # conos reales (no mueven la estimación: se dibujan desde ella)
-ANCHO_CORREDOR = 7.0             # distancia entre las dos líneas de conos [m]  PENDIENTE
+ANCHO_CORREDOR = 7.0             # distancia entre las dos líneas de conos [m]  (medida en la pista real: 6.8-7.3 m, 2026-12-07)
 ESCENARIO_VIRTUAL = "recto"      # "recto" | "esquina_izquierda" | "esquina_derecha" | "T"
 X_MURO_VIRTUAL = 30.0            # [m] muro de conos de la esquina (desde el punto de arranque)
 ANCHO_SALIDA_VIRTUAL = 6.0       # [m] ancho del corredor de salida de la esquina

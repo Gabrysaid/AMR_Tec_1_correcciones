@@ -1,0 +1,15 @@
+[Unit]
+Description=AMR Tec 1: programa autonomo esperando CH4 en AUTO (tmux autonomo)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=traxxas
+Environment=HOME=/home/traxxas
+ExecStart=/usr/bin/tmux new-session -d -s autonomo -x 220 -y 50 /home/traxxas/autonomo_servicio.sh
+ExecStop=/usr/bin/tmux kill-session -t autonomo
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

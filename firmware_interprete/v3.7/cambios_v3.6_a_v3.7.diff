@@ -1,0 +1,34 @@
+520a521,524
+> #define SBUS_PERDIDOS_MAX 50          // v3.7: cuadros perdidos seguidos -> señal perdida
+> volatile uint16_t sbusPerdidosSeguidos = 0;
+> volatile uint32_t sbusPerdidosTotal = 0;
+> 
+541c545,555
+<   bool failsafe_local = packet[23] & 0x08;
+---
+>   // v3.7 (2026-12-08): el receptor marca con el bit 0x04 cada cuadro que NO recibió del control. Si
+>   // pierde el enlace en modo "mantener", sigue mandando cuadros con la última posición y SIN el bit de
+>   // failsafe 0x08, y antes eso pasaba por señal buena. Ahora, SBUS_PERDIDOS_MAX cuadros perdidos
+>   // seguidos (~0.5 s) cuentan como señal perdida: freno, igual que con el failsafe del receptor.
+>   if (packet[23] & 0x04) {
+>     if (sbusPerdidosSeguidos < 65535) sbusPerdidosSeguidos++;
+>     sbusPerdidosTotal++;
+>   } else {
+>     sbusPerdidosSeguidos = 0;
+>   }
+>   bool failsafe_local = (packet[23] & 0x08) || (sbusPerdidosSeguidos >= SBUS_PERDIDOS_MAX);
+804c818
+<   j.add("{\"t\":%lu,\"fw\":\"3.6\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+---
+>   j.add("{\"t\":%lu,\"fw\":\"3.7\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+807,808c821,823
+<   j.add(",\"radio\":{\"vivo\":%d,\"fs\":%d,\"edad\":%ld,\"ch\":[",
+<         radioVivo ? 1 : 0, fs ? 1 : 0, edadMs(upd, now));
+---
+>   j.add(",\"radio\":{\"vivo\":%d,\"fs\":%d,\"edad\":%ld,\"perd\":%u,\"perdTot\":%lu,\"ch\":[",
+>         radioVivo ? 1 : 0, fs ? 1 : 0, edadMs(upd, now),
+>         (unsigned)sbusPerdidosSeguidos, (unsigned long)sbusPerdidosTotal);
+1321c1336
+<   usbOut.println(F("AMR1 interprete_can v3.6 (CH4 centro=Jetson AUTO, extremos=manual SERIAL) (telemetria USB + sensores + watchdog serial)"));
+---
+>   usbOut.println(F("AMR1 interprete_can v3.7 (CH4 centro=Jetson AUTO, extremos=manual SERIAL) (telemetria USB + sensores + watchdog serial)"));

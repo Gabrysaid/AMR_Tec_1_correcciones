@@ -1,0 +1,47 @@
+196c196
+< #define CH_SELECT    3   // CH4: -100 SERIAL, 0 RC, +100 AUTO
+---
+> #define CH_SELECT    3   // CH4 (v3.4): +100 = Jetson (SERIAL); 0 y -100 = MANUAL (RC)
+222a223
+> #define VEL_MAX_REV   160   // v3.4: reversa hasta 80 % PWM (antes VEL_MAX_LOW = 60 %; el motor arranca con ~50 %)
+561,562c562,563
+<     int volMax = (highGear_local && !valorReversa_local)
+<                    ? VEL_MAX_HIGH : VEL_MAX_LOW;
+---
+>     int volMax = valorReversa_local ? VEL_MAX_REV
+>                : (highGear_local ? VEL_MAX_HIGH : VEL_MAX_LOW);
+803c804
+<   j.add("{\"t\":%lu,\"fw\":\"3.3\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+---
+>   j.add("{\"t\":%lu,\"fw\":\"3.4\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+1110d1110
+<   if (modoUSB) return;
+1116c1116
+<   if (fs || upd == 0 || (millis() - upd > 500) || ch4 == 0) return;
+---
+>   if (fs || upd == 0 || (millis() - upd > 500) || ch4 == 0) return;   // sin radio: no se toca el modo
+1119,1124c1119,1129
+<   uint8_t nuevo = modoCtrl;
+<   if (ch4pct <= CH4_SERIAL_MAX)      nuevo = MODO_SERIAL;
+<   else if (ch4pct >= CH4_AUTO_MIN)   nuevo = MODO_AUTO;
+<   else if (ch4pct >= CH4_RC_MIN && ch4pct <= CH4_RC_MAX) nuevo = MODO_RC;
+< 
+<   if (nuevo != modoCtrl) ponerModo(nuevo);
+---
+>   // v3.4 (2026-12-07, a pedido del equipo): CH4 en +100 ("AUTO" en el control) = la Jetson maneja
+>   // (modo SERIAL); CH4 en el centro o en -100 = MANUAL (RC). Poner CH4 en manual SIEMPRE devuelve
+>   // el control al operador, aunque la Jetson haya mandado MODE SERIAL por USB (antes, con modoUSB,
+>   // el Feather ignoraba CH4 mientras corría el programa y solo el hombre muerto lo detenía).
+>   if (ch4pct <= CH4_RC_MAX) {
+>     modoUSB = false;
+>     if (modoCtrl != MODO_RC) ponerModo(MODO_RC);
+>     return;
+>   }
+>   if (modoUSB) return;                       // CH4 en AUTO y la Jetson ya pidió MODE SERIAL
+>   if (ch4pct >= CH4_AUTO_MIN && modoCtrl != MODO_SERIAL) ponerModo(MODO_SERIAL);
+1317,1318c1322,1323
+<   usbOut.println(F("AMR1 interprete_can v3.3+drenar (telemetria USB + sensores + watchdog serial)"));
+<   usbOut.println(F("CH3=deadman  CH4=-100 SERIAL / 0 RC / +100 AUTO  CH5=enable"));
+---
+>   usbOut.println(F("AMR1 interprete_can v3.4 (CH4 +100=Jetson, 0/-100=manual) (telemetria USB + sensores + watchdog serial)"));
+>   usbOut.println(F("CH3=deadman  CH4=+100 JETSON / 0 y -100 MANUAL  CH5=enable"));

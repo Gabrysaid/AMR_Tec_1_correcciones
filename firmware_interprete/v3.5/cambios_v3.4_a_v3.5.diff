@@ -1,0 +1,12 @@
+804c804
+<   j.add("{\"t\":%lu,\"fw\":\"3.4\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+---
+>   j.add("{\"t\":%lu,\"fw\":\"3.5\",\"modo\":\"%s\",\"usb\":%d", now, modoTxt, modoUSB ? 1 : 0);
+972c972
+<   else if (modoCtrl == MODO_SERIAL) display.print(F(" SERIAL  "));
+---
+>   else if (modoCtrl == MODO_SERIAL) display.print(F("  AUTO   "));   // v3.5: CH4 en AUTO = la Jetson maneja
+1322c1322
+<   usbOut.println(F("AMR1 interprete_can v3.4 (CH4 +100=Jetson, 0/-100=manual) (telemetria USB + sensores + watchdog serial)"));
+---
+>   usbOut.println(F("AMR1 interprete_can v3.5 (CH4 +100=Jetson AUTO, 0/-100=manual) (telemetria USB + sensores + watchdog serial)"));

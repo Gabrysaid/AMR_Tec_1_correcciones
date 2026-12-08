@@ -56,6 +56,7 @@ SALIDA: autonomo_logs/<fecha>_<modo>/
 # =============================================================================
 # CONFIGURACIÓN
 # =============================================================================
+ANCHO_PISTA = 7.0                      # [m] separación entre las filas de conos (medida en el carro: 6.8-7.3 m, 2026-12-07)
 PUERTO_FEATHER = "/dev/interprete"     # alias udev del Feather (o /dev/ttyACM0)
 IP_MONITOR = "192.168.1.7"             # laptop
 PUERTO_MONITOR = 5010                  # estado (JSON)
@@ -66,7 +67,8 @@ CAMARA_VIGENCIA_S = 1.0                # sin cámara más que esto -> aviso (sig
 DEADLINE_HW_S = 0.3                    # el master debe mandar comando cada < 0.3 s (Orin Nano)
 VERIFICACION_S = 3.0                   # segundos de datos para la verificación previa
 CARPETA_SALIDA = "autonomo_logs"
-CH4_SERIAL_MAX, CH4_RC_MIN, CH4_RC_MAX = -50, -40, 40     # igual que el firmware
+CH4_SERIAL_MAX, CH4_RC_MIN, CH4_RC_MAX = -50, -40, 40     # (antes de v3.4)
+CH4_AUTO_MAX, CH4_MANUAL_MIN = 40, 50                     # firmware v3.6: |CH4|<=40 (centro) = Jetson; extremos = manual
 SBUS_ALTO = 1500
 
 # =============================================================================
@@ -74,6 +76,8 @@ import argparse
 import csv
 import json
 import math
+import os
+import dataclasses
 import queue
 import socket
 import subprocess
@@ -159,6 +163,70 @@ class MasterSombra(psrc.MasterSombraRC):
 # =============================================================================
 # Feather
 # =============================================================================
+class InterpreteFrenoPrimero(InterpreterSerial):
+    """2026-12-07: no acelerar hasta que el freno MEDIDO esté suelto (<= FRENO_SUELTO_PCT).
+
+    Al arrancar, el programa aceleraba (52-60 %) mientras el freno aún bajaba de 100 % a 0 % (~1 s):
+    el motor empujaba contra el freno, el controlador de 48 V entraba en protección y el carro ya no
+    avanzaba en las corridas siguientes hasta reiniciar los 48 V. Solo pone el acelerador en 0; el
+    freno, la dirección y la habilitación pasan igual.
+    """
+    FRENO_SUELTO_PCT = 5
+
+    # 2026-12-08: el controlador de 48 V se queda sin empujar y con el control se destraba al
+    # cambiar de reversa a adelante (el nodo motriz corta 150 ms y cambia la línea de dirección).
+    # Cada clear_fault() (gesto CH4 del operador) manda PULSO_REVERSA_S de "320 1" con acelerador 0
+    # y luego vuelve a "320 0". Sin acelerador, el carro no se mueve. PULSO_REVERSA_S=0 lo apaga.
+    PULSO_REVERSA_S = float(os.environ.get("PULSO_REVERSA_S", "0.6"))
+    # Marcha alta (2026-12-08): con el control SIEMPRE avanzan en marcha alta (CH7=172, hg=1) y jala
+    # bien; en autónomo se mandaba marcha baja y el motor dejaba de empujar. MARCHA_ALTA=0 = baja.
+    MARCHA_ALTA = 1 if os.environ.get("MARCHA_ALTA", "1") == "1" else 0
+    _pulso_hasta = 0.0
+
+    def clear_fault(self):
+        super().clear_fault()
+        if self.PULSO_REVERSA_S > 0:
+            self._pulso_hasta = time.monotonic() + self.PULSO_REVERSA_S
+            print(">> pulso de reversa (acelerador 0) para destrabar el controlador de 48 V", flush=True)
+
+    def _send_lines(self, c, emergency=False):
+        rev = 1 if time.monotonic() < self._pulso_hasta else 0
+        if rev:
+            c = dataclasses.replace(c, throttle_pct=0)
+        self._sent, self._sent_emergency = c, emergency
+        try:
+            self._write(f"100 {int(c.steer_pct)}")
+            self._write(f"200 {int(c.brake_pct)}")
+            self._write(f"300 {int(c.throttle_pct)}")
+            self._write(f"310 {int(c.enable)}")
+            self._write(f"320 {rev}")
+            self._write(f"330 {self.MARCHA_ALTA}")
+            if emergency:
+                self._write("210 1")
+        except Exception as exc:
+            self.fault = f"serial error: {exc}"
+
+    RAMPA_INICIO_PCT = 40       # 2026-12-07: el nodo motriz aplica el PWM de golpe (0 -> 60 %) y el
+    RAMPA_PCT_POR_S = 20.0      # controlador de 48 V a veces se bloquea; con el control (rampa humana) no.
+    _acel_prev = 0.0
+    _t_prev = None
+
+    def send(self, cmd):
+        if cmd.throttle_pct > 0:
+            fr = self.read_feedback().get("brake_meas_pct")
+            if cmd.brake_pct > 0 or fr is None or fr > self.FRENO_SUELTO_PCT:
+                cmd = dataclasses.replace(cmd, throttle_pct=0)
+        now = time.monotonic()
+        dt = 0.0 if self._t_prev is None else min(now - self._t_prev, 0.2)
+        self._t_prev = now
+        if cmd.throttle_pct > 0:
+            tope = max(self._acel_prev, self.RAMPA_INICIO_PCT) + self.RAMPA_PCT_POR_S * dt
+            if cmd.throttle_pct > tope:
+                cmd = dataclasses.replace(cmd, throttle_pct=int(tope))
+        self._acel_prev = float(cmd.throttle_pct)
+        return super().send(cmd)
+
+
 class FeatherSoloLectura(InterpreterSerial):
     """Abre el puerto, pide telemetría y SOLO lee. Nunca manda comandos de movimiento."""
 
@@ -515,11 +583,11 @@ def verificar(ses, modo, args, ahora):
               modo != "simulacion"))
     c4 = ch_pct(ch[3]) if len(ch) > 3 else 0
     if real:
-        r.append(("CH4 en SERIAL (-100)", c4 <= CH4_SERIAL_MAX, f"CH4 = {c4:+.0f} %", True))
+        r.append(("CH4 en AUTO (centro)", abs(c4) <= CH4_AUTO_MAX, f"CH4 = {c4:+.0f} %", True))
         dm = len(ch) > 4 and ch[2] <= SBUS_ALTO and ch[4] > SBUS_ALTO
         r.append(("Hombre muerto (CH3 sostenido, CH5 enable)", dm, f"CH3={ch[2]} CH5={ch[4]}", True))
     elif modo == "sombra":
-        r.append(("CH4 en RC (centro)", CH4_RC_MIN <= c4 <= CH4_RC_MAX, f"CH4 = {c4:+.0f} %", False))
+        r.append(("CH4 en manual (arriba o abajo)", abs(c4) >= CH4_MANUAL_MIN, f"CH4 = {c4:+.0f} %", False))
     fb = tel.get("fb") or {}
 
     def fresco(k, lim):
@@ -706,6 +774,10 @@ def construir(args):
     # aquí mandan los de rebe/config/vehicle.yaml (ahí está throttle_t0 = 45 medido en banco)
     from rebe.config import load_default_params
     P.mapping = load_default_params().mapping
+    # ACEL_T0 (variable de entorno): umbral del acelerador [%] para esta corrida, sin tocar vehicle.yaml
+    # (2026-12-07: con la batería más baja, 60 % ya no sacaba al carro del reposo).
+    if os.environ.get("ACEL_T0"):
+        P.mapping.throttle_t0 = float(os.environ["ACEL_T0"])
     P.hardware.port = args.puerto
     P.hardware.deadline = DEADLINE_HW_S
     if args.v_crucero is not None:
@@ -758,6 +830,106 @@ def main(fuente=None, modos=("simulacion", "sombra", "real"), monitor_defecto=IP
             sys.exit(f"No se pudo abrir el Feather en {args.puerto}: {e}")
 
     master = (MasterSombra if modo == "sombra" else MasterReal)(P, hw, require_lane_fit=True)
+    # El estimador de carril solo acepta anchos entre 0.5x y 2x el nominal (16.5 m por defecto):
+    # un corredor real de 4 m nunca se aceptaba y el carril salía de coches/banquetas lejanas.
+    master.lane_est.p.nominal_width = ANCHO_PISTA
+    master.lane_model.p.nominal_width = ANCHO_PISTA
+    master.lane_model.width = ANCHO_PISTA
+    # Detector de paro físico (estop.py, umbrales PENDING): con 1.5 s se disparaba al arrancar, porque el
+    # freno tarda ~1 s en soltarse y el motor arranca lento desde parado. 4 s (2026-12-07).
+    master.estop.p.stall_time = 6.0   # rampa de acelerador incluida
+    master.estop.p.window = 4.0
+    # La prueba de "falta de tracción" daba falsos positivos con el ruido del encoder (0.7->0.3 m/s a 59 %):
+    # se desactiva (déficit enorme). Queda la de motor muerto (stall: 4 s acelerando sin moverse). 2026-12-07.
+    master.estop.p.deficit = 1e9
+    # Conos: margen 0.3 -> 0.1 m (personas/obstáculos siguen con r_safe 0.5). Giro usable 70 % -> 90 %.
+    # Con el carro girado 22 grados y un cono a 1.7 m de lado, las 5 trayectorias salían inviables. 2026-12-07.
+    master.p.planner.r_safe_cone = 0.1
+    # 2026-12-08 (usuario: "solo parar si algo se atraviesa POR EN FRENTE"): el planificador ignora lo
+    # que está DETRÁS del eje trasero (s < s_carro). Avanzando nunca se choca con eso, y la persona del
+    # control parada detrás/junto a la defensa trasera bloqueaba las 5 trayectorias.
+    # Mapa siempre actualizado (2026-12-08): el ObjectMap solo olvidaba lo que caía dentro de la vista
+    # de la cámara, así que lo de los lados/atrás se quedaba para siempre. Ahora, en cualquier dirección:
+    # obstáculos no vistos en OLVIDO_OBST s y conos no vistos en OLVIDO_CONO s se borran.
+    _olvido_obst = float(os.environ.get("OLVIDO_OBST", "1.0"))
+    _olvido_cono = float(os.environ.get("OLVIDO_CONO", "3.0"))
+    _prune_orig = master.objects._prune
+
+    def _prune_fresco(t, x_hat, path):
+        _prune_orig(t, x_hat, path)
+        master.objects.objects = [o for o in master.objects.objects
+                                  if t - o.last_seen <= (_olvido_cono if o.kind == CONE else _olvido_obst)]
+    master.objects._prune = _prune_fresco
+    # Corredor SUAVE (2026-12-08, usuario: los conos son referencia): salirse del corredor ya no hace
+    # inviable una trayectoria; el corredor solo orienta (d_pref y costos). CORREDOR_ESTRICTO=1 = antes.
+    if os.environ.get("CORREDOR_ESTRICTO") != "1":
+        import rebe.planning.lattice as _lat
+        _lat.check_corridor = lambda *a_, **k_: (True, None)
+    # Abanico de trayectorias alrededor del CARRO (2026-12-08): el modo "corridor" las ponía solo dentro
+    # del tramo más angosto del corredor; con conos mal ajustados, las 5 obligaban a ir a un lado.
+    # Ahora: d_carro + {0, ±1, ±2} m, reemplazando la más cercana por el carril preferido (recortado a
+    # ±2 m). El costo elige. ABANICO_CORREDOR=1 = antes.
+    if os.environ.get("ABANICO_CORREDOR") != "1":
+        def _abanico(x_hat, world, d_pref):
+            d0 = float(x_hat[1])
+            ds = [d0 - 2.0, d0 - 1.0, d0, d0 + 1.0, d0 + 2.0]
+            dp = float(np.clip(d_pref, d0 - 2.0, d0 + 2.0))
+            k = int(np.argmin([abs(v - dp) for v in ds]))
+            ds[k] = dp
+            return ds
+        master.behavior.lattice.terminal_offsets = _abanico
+    _wv_orig = master.world_view
+    _carril_der = float(os.environ.get("CARRIL_DERECHA", "1.75"))
+    _min_orilla = float(os.environ.get("CARRIL_MIN_ORILLA", "1.5"))
+    _conos_obst = os.environ.get("CONOS_SON_OBSTACULO") == "1"
+    _frente = float(os.environ.get("IGNORAR_HASTA_FRENTE", "1.8"))   # eje trasero -> defensa delantera [m]
+
+    def _world_view_sin_atras():
+        wv = _wv_orig()
+        if len(wv.obj_s) == 0:
+            return wv
+        # Carril derecho (2026-12-08): ir CARRIL_DERECHA m a la derecha del centro del corredor
+        # (sin conos, el centro es donde arrancó el carro). 0 = centro.
+        # Entre conos: nunca más cerca de CARRIL_MIN_ORILLA m de la orilla derecha del corredor.
+        _s0 = float(master.ekf.x[0])
+        _lo, _hi = master.lane_model.corridor(np.array([_s0]))
+        master.p.planner.d_pref = min(max(float(master.lane_model.d_center) - _carril_der,
+                                          float(_lo[0]) + _min_orilla), float(master.lane_model.d_center))
+        # Solo cuenta lo que está MÁS ADELANTE de la defensa delantera: lo que quedó junto a la
+        # carrocería (p. ej. alguien que se acercó y se fue) el LiDAR no lo ve ahí y no se borraba.
+        keep = np.asarray(wv.obj_s) >= float(master.ekf.x[0]) + _frente
+        # Conos = referencia del carril (corredor), NO obstáculos para frenar (usuario, 2026-12-08).
+        # Con CONOS_SON_OBSTACULO=1 vuelve el comportamiento anterior.
+        if not _conos_obst:
+            _kinds = {o.id: o.kind for o in master.objects.objects}
+            keep &= np.array([_kinds.get(i) != CONE for i in wv.obj_ids], dtype=bool)
+        if keep.all():
+            return wv
+        sel = lambda a_: None if a_ is None else np.asarray(a_)[keep]
+        return dataclasses.replace(wv, obj_s=sel(wv.obj_s), obj_d=sel(wv.obj_d), obj_r=sel(wv.obj_r),
+                                   obj_rsafe=sel(wv.obj_rsafe), obj_x=sel(wv.obj_x), obj_y=sel(wv.obj_y),
+                                   obj_ids=[i for i, k in zip(wv.obj_ids, keep) if k])
+    master.world_view = _world_view_sin_atras
+    for _o in (master.p.planner, getattr(master.behavior.lattice, "p", None)):
+        if _o is not None and hasattr(_o, "eta"):
+            _o.eta = 0.9
+    if hasattr(master.behavior, "wall_clearance"):
+        master.behavior.wall_clearance = 0.15 + 0.1
+    # Pista real: filas largas de conos. Basta 1 cono por lado (el par de enfrente) para el centro y el
+    # ancho; al avanzar entran más conos y el ajuste se corrige. Alcance 15 m (antes 12) (2026-12-07).
+    for _lp in (master.lane_est.p, master.lane_model.p):
+        if hasattr(_lp, "min_cones"):
+            _lp.min_cones = 1
+        if hasattr(_lp, "max_cone_range"):
+            _lp.max_cone_range = 15.0
+    # Cono = lo que la cámara confirma como naranja; lo que solo ve el LiDAR es obstáculo (se esquiva,
+    # pero no se usa para trazar el carril). Sin cámara (--sin-camara) se deja como estaba.
+    # CONOS_SOLO_CAMARA=0 (variable de entorno): también cuenta como cono lo que el LiDAR ve tamaño cono
+    # (útil con poca luz, afuera y sin gente/muebles cerca). Por defecto 1.
+    if con_camara and modo != "simulacion":
+        master.fusion.p.cone_requires_camera = os.environ.get("CONOS_SOLO_CAMARA", "1") != "0"
+        master.fusion.p.lidar_cone_min_ahead = 1.0      # conos del LiDAR solo adelante del carro...
+        master.fusion.p.lidar_cone_max_lateral = 5.0    # ...y a menos de 5 m a cada lado
     if modo == "sombra":
         master.zupt_on_hold = False
     ses = Sesion(P, master, hw, salida, modo, con_camara)
@@ -799,7 +971,7 @@ def main(fuente=None, modos=("simulacion", "sombra", "real"), monitor_defecto=IP
         time.sleep(0.02)
     res = verificar(ses, modo, args, time.monotonic() - t0)
     ok = imprimir_verificacion(res)
-    seguridad = ("Radio vivo", "CH4 en SERIAL (-100)", "Hombre muerto (CH3 sostenido, CH5 enable)",
+    seguridad = ("Radio vivo", "CH4 en AUTO (+100)", "Hombre muerto (CH3 sostenido, CH5 enable)",
                  "Firmware sin watchdog (v3.1)", "Auto quieto", "Feather: telemetría")
     fallas_seg = [n for n, o, _, c in res if not o and c and n in seguridad]
     if not ok and (fallas_seg or not args.forzar):
@@ -825,13 +997,23 @@ def main(fuente=None, modos=("simulacion", "sombra", "real"), monitor_defecto=IP
             hw.close()
             ses.cerrar({"arranque": False, "cancelado": True})
             return
+        # Mientras se esperaba ARRANCAR nadie vació la cola de LiDAR/cámara. Procesarla aquí, aún en
+        # solo lectura: si se procesaba después de abrir el enlace real, el primer comando salía
+        # tarde (> deadline de 0.3 s) y saltaba "master deadline missed" al arrancar (2026-12-07).
+        procesar()
         hw.close()                                         # cerrar solo lectura -> abrir el real
         link = LinkParams(log_path=str(salida / "enlace.jsonl"))
-        hw = InterpreterSerial(P.hardware, link_params=link)
+        hw = InterpreteFrenoPrimero(P.hardware, link_params=link)
         hw.open()                                          # MODE SERIAL, TEL 50, espera telemetría
         hw.send(master.mapper.command(0.0, 0.0, 0.0, hold=True))   # freno de inmediato (v3.1 lo suelta)
         master.hw = hw
         ses.hw = hw
+        while True:                                        # DESCARTAR lo que llegó mientras se abría el
+            try:                                           # enlace (procesarlo aquí tardaba > 250 ms y
+                cola.get_nowait()                          # disparaba el watchdog del Feather)
+            except queue.Empty:
+                break
+        hw.send(master.mapper.command(0.0, 0.0, 0.0, hold=True))   # renovar el deadline justo antes del lazo
     print("\nCORRIENDO.  p+Enter = parar suave   r+Enter = rearmar   q+Enter / Ctrl+C = paro de emergencia\n")
 
     # ---------------- 3) lazo principal
@@ -854,12 +1036,39 @@ def main(fuente=None, modos=("simulacion", "sombra", "real"), monitor_defecto=IP
                 tecla = teclas.get_nowait()
             except queue.Empty:
                 tecla = None
+            # 2026-12-08: el OPERADOR rearma con el control: pasar CH4 de manual a AUTO (la Feather
+            # cambia de RC a SERIAL) equivale a "r". También una vez al inicio cuando el lanzador
+            # arrancó por ese mismo gesto (REARME_POR_CH4=1).
+            if tecla is None and modo == "real" and os.environ.get("REARME_POR_CH4") == "1":
+                _tel = telemetria(hw)[0] or {}
+                _m = _tel.get("modo")
+                _prev = getattr(main, "_modo_prev", None)
+                main._modo_prev = _m
+                if not getattr(main, "_rearme_inicial", False) and _m == "SERIAL" and ahora - t_inicio > 1.0:
+                    main._rearme_inicial = True          # 1 s después: la telemetría (y el WD) ya llegaron
+                    tecla = "r"
+                    main._wd_forzar = True
+                    print(">> rearme del operador: el lanzador arrancó al pasar CH4 a AUTO")
+                elif _prev is not None and _prev != "SERIAL" and _m == "SERIAL":
+                    tecla = "r"
+                    main._wd_forzar = True
+                    main._realinear = True       # a mitad de corrida: lo movieron con el control
+                    print(">> rearme del operador: CH4 pasó de manual a AUTO")
             if tecla == "p" and parando is None:
                 parando = "operador"
             elif tecla == "r":
+                if getattr(main, "_realinear", False) and os.environ.get("REALINEAR_EN_GESTO", "1") == "1":
+                    main._realinear = False
+                    try:
+                        realinear(master)            # gesto CH4 del operador: nuevo "adelante"
+                    except Exception as exc:
+                        print(">> realinear falló:", exc, flush=True)
                 master.rearm()
-                if hasattr(hw, "clear_fault") and getattr(hw, "fault", None):
+                # gesto de CH4 del operador: SIEMPRE "WD 0" (aunque aún no se sepa que estaba enganchado;
+                # si no lo estaba, el firmware solo responde "OK WD sin disparo").
+                if hasattr(hw, "clear_fault") and (getattr(hw, "fault", None) or getattr(main, "_wd_forzar", False)):
                     hw.clear_fault()
+                main._wd_forzar = False
                 print(">> rearmado")
             elif tecla == "q":
                 motivo_fin = "salida_inmediata"
@@ -912,6 +1121,14 @@ def main(fuente=None, modos=("simulacion", "sombra", "real"), monitor_defecto=IP
         motivo_fin = "ctrl_c"
         print("\nCtrl+C")
     finally:
+        # Un segundo Ctrl+C (p. ej. presionarlo dos veces por nervios) ya no corta el paro ni el
+        # cierre a la mitad: se ignora a partir de aquí. (El paro ya lo mandó el manejador de
+        # InterpreterSerial en modo real, y el watchdog v3.3 frena si dejan de llegar comandos.)
+        try:
+            import signal
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except ValueError:                                 # no estamos en el hilo principal
+            pass
         if motivo_fin in ("ctrl_c", "salida_inmediata"):
             hw.emergency_stop()
         alto.set()
@@ -925,6 +1142,108 @@ def main(fuente=None, modos=("simulacion", "sombra", "real"), monitor_defecto=IP
         print("\nFIN:", motivo_fin)
         print(json.dumps(resumen, indent=1, default=str))
         print(f"Bitácoras en {salida}")
+
+
+def realinear(m):
+    """2026-12-08: el operador movió el carro con el control: su posición y orientación actuales son el
+    nuevo origen ("adelante" = hacia donde apunta). Gira el mapa, reinicia carril y plan anterior."""
+    from rebe.frenet import StraightPath
+    x = m.ekf.x
+    s0, d0, epsi = float(x[S]), float(x[D]), float(x[EPSI])
+    if not isinstance(m.path, StraightPath):
+        return                                   # solo marco recto (el de este programa)
+    m.objects.transform(s0, d0, epsi)
+    m.objects.refresh(m.path)
+    x[S] = x[D] = x[EPSI] = 0.0
+    for i in (S, D, EPSI):
+        m.ekf.P[i, :] = 0.0
+        m.ekf.P[:, i] = 0.0
+    m.ekf.P[S, S], m.ekf.P[D, D], m.ekf.P[EPSI, EPSI] = 0.05 ** 2, 0.2 ** 2, 0.05 ** 2
+    m.ekf.ctx.psi0 = float(wrap_angle(m.ekf.ctx.psi0 + epsi))
+    lm = m.lane_model.__class__(m.lane_model.p)
+    lm.width = m.lane_model.p.nominal_width
+    m.lane_model = lm
+    m.lane_est._center_prev = None
+    # plan recto nuevo en el marco nuevo (None hacía tronar behavior._step_stopped -> recheck(None))
+    m.behavior.plan = m.behavior.straight_plan(0.0)
+    m.events.append((m.ekf.t, "realineado"))
+    print(">> realineado: 'adelante' = hacia donde apunta el carro (giro %+.0f grados)" % math.degrees(epsi), flush=True)
+
+
+# 2026-12-07: diagnóstico (solo imprime) de por qué se queda en STOP/WAIT. Cada 3 s en esos estados.
+_paso_orig = Sesion.paso
+_diag_t = [-1e9]
+
+
+def _paso_diag(self, t):
+    st = _paso_orig(self, t)
+    if os.environ.get("PRUEBA_REALINEAR") and t > 6 and not getattr(_paso_diag, "_pr", False):
+        _paso_diag._pr = True
+        self.m.ekf.x[EPSI] += float(os.environ.get("PRUEBA_GIRO", "0.6"))   # simula un giro grande
+        if os.environ.get("PRUEBA_REALINEAR") == "manual":
+            realinear(self.m)
+    # 2026-12-08 (usuario: "que solito se reacomode"): si está detenido porque NINGUNA trayectoria
+    # es viable SOLO por curvatura/razón de giro (muy girado respecto al marco) y NINGUNA choca con
+    # nada, durante 2 revisiones seguidas (~2 s), toma su orientación actual como nuevo "adelante".
+    # Si alguna choca con algo (obstáculo real), NO se reacomoda: espera. AUTO_REACOMODO=0 lo apaga.
+    try:
+        if (os.environ.get("AUTO_REACOMODO", "1") == "1" and st is not None
+                and (str(getattr(st, "state", "")) in ("STOP", "WAIT")
+                     or "tracking_lost" in str(getattr(st, "mpc_status", "")))
+                and t - getattr(_paso_diag, "_t_reac", -1e9) > 1.0):
+            _paso_diag._t_reac = t
+            m = self.m
+            cands = m.behavior.lattice.plan(m.ekf.x, m.path, m.world_view(), m.p.planner.d_pref, prev=m.behavior.plan)
+            perdido = "tracking_lost" in str(getattr(st, "mpc_status", ""))
+            solo_giro = (len(cands) > 0 and all(c.collision_free for c in cands)
+                         and (perdido or (not any(c.feasible for c in cands)
+                                          and all((not c.kappa_ok) or (not c.rate_ok) for c in cands))))
+            _paso_diag._n_reac = getattr(_paso_diag, "_n_reac", 0) + 1 if solo_giro else 0
+            if _paso_diag._n_reac >= 2 and t - getattr(_paso_diag, "_t_ult_reac", -1e9) > 5.0:
+                _paso_diag._n_reac = 0
+                _paso_diag._t_ult_reac = t
+                print(">> se reacomoda solo: ninguna trayectoria le da por la curva y no hay obstáculos", flush=True)
+                realinear(m)
+    except Exception as exc:
+        print("   reacomodo error", exc, flush=True)
+    try:
+        if st is not None and str(getattr(st, "state", "")) in ("STOP", "WAIT") and t - _diag_t[0] > 3.0:
+            _diag_t[0] = t
+            import numpy as _np
+            from rebe.frenet import local_to_body
+            m = self.m; b = m.behavior; s0 = float(m.ekf.x[0])
+            objs = []
+            for o in m.objects.objects:
+                if o.n_obs < m.p.perception.min_obs_confirm:
+                    continue
+                bx, by = local_to_body(_np.array([[o.x, o.y]]), m.ekf.x, m.path)[0]
+                if -0.5 < bx < 10 and abs(by) < 5:
+                    objs.append("%s %.1fad %+.1flat" % (o.kind[:4], bx, by))
+            lo, hi = m.lane_model.corridor(_np.array([s0, s0 + 5.0]))
+            cands = b.lattice.plan(m.ekf.x, m.path, m.world_view(), m.p.planner.d_pref, prev=b.plan)
+            malos = []
+            _diag_vistos = set()
+            for c in cands:
+                d = c.diagnostics()
+                if not c.feasible:
+                    bad = [k for k, v in d.get("min_clearance", {}).items() if v < 0]
+                    for _k in bad:                     # dónde está lo que "choca" (cuerpo: x adelante, y izq)
+                        for _o in m.objects.objects:
+                            if getattr(_o, "id", None) == _k and _k not in _diag_vistos:
+                                _diag_vistos.add(_k)
+                                _bx, _by = local_to_body(_np.array([[_o.x, _o.y]]), m.ekf.x, m.path)[0]
+                                objs.append("CHOCA %s %.1fad %+.1flat n%d" % (_o.kind[:4], _bx, _by, _o.n_obs))
+                    malos.append("df%+.1f:%s%s%s%s" % (d["d_f"], "" if d["kappa_ok"] else "K", "" if d["rate_ok"] else "R",
+                                                     "" if d["corridor_ok"] else "C", ("X" + str(len(bad))) if bad else ""))
+            print("   DIAG %s d=%+.2f psi=%+.2f corr[%+.1f,%+.1f]->[%+.1f,%+.1f] fact %d/%d %s | %s" % (
+                st.state, float(m.ekf.x[1]), float(m.ekf.x[2]), lo[0], hi[0], lo[1], hi[1],
+                sum(c.feasible for c in cands), len(cands), " ".join(malos), "; ".join(objs[:12])), flush=True)
+    except Exception as exc:
+        print("   DIAG error", exc, flush=True)
+    return st
+
+
+Sesion.paso = _paso_diag
 
 
 if __name__ == "__main__":
