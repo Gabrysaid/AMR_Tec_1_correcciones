@@ -46,6 +46,8 @@ En esa ventana: `p`+Enter = parada suave, `r`+Enter = rearmar, `q`+Enter = paro 
   qué chocar), toma su orientación actual como nuevo "adelante".
 - Retoma solo ~2 s después de que se quita lo que lo detuvo.
 - Usa **marcha alta**, igual que como se maneja con el control.
+- Si se detiene ante un obstáculo y **puede rodearlo**, lo rodea después de 1 s (no espera a que se quite).
+  Con un radio de giro de ~7 m necesita verlo a ~9 m o más; más cerca, espera.
 
 ### Variables de entorno (en `~/autonomo_servicio.sh` de la Jetson)
 
@@ -68,6 +70,9 @@ En esa ventana: `p`+Enter = parada suave, `r`+Enter = rearmar, `q`+Enter = paro 
 | `MARCHA_ALTA` | 1 | 0 = marcha baja |
 | `PULSO_REVERSA_S` | 0.6 | pulso de reversa con acelerador 0 al rearmar (0 = apagado) |
 | `ACEL_T0` | (vehicle.yaml) | umbral del acelerador para esta corrida [%] |
+| `RELACION_ENGRANES` | 3.85 | vueltas del motor por vuelta de rueda (estimada con LiDAR; medir con `~/medir_relacion_engranes.py`) |
+| `SUAVE` | 1 | MPC más suave (`MPC_R_DDELTA` 20, `MPC_Q_D` 1) y `T_CLEAR` 1 s; 0 = valores originales |
+| `ESQUIVAR_PARADO_S` | 1.0 | si está detenido y hay trayectoria viable, rodea el obstáculo tras N s (0 = apagado) |
 
 Después de editar: `sudo systemctl restart amr-autonomo`.
 
