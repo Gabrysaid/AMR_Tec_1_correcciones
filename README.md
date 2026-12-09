@@ -45,7 +45,7 @@ En esa ventana: `p`+Enter = parada suave, `r`+Enter = rearmar, `q`+Enter = paro 
 - **Se reacomoda solo:** si queda muy girado y ninguna trayectoria le da por la curva (sin nada con
   qué chocar), toma su orientación actual como nuevo "adelante".
 - Retoma solo ~2 s después de que se quita lo que lo detuvo.
-- Usa **marcha alta**, igual que como se maneja con el control.
+- Manda "marcha alta" (0x330 = 1), igual que el control; en el nodo actual las marchas son fijas, así que solo afecta el tope de la Feather.
 - Si se detiene ante un obstáculo y **puede rodearlo**, lo rodea después de 1 s (no espera a que se quite).
   Con un radio de giro de ~7 m necesita verlo a ~9 m o más; más cerca, espera.
 
@@ -67,7 +67,7 @@ En esa ventana: `p`+Enter = parada suave, `r`+Enter = rearmar, `q`+Enter = paro 
 | `ABANICO_CORREDOR` | (no) | 1 = trayectorias solo dentro del corredor (antes) |
 | `AUTO_REACOMODO` | 1 | 0 = no se reacomoda solo |
 | `REALINEAR_EN_GESTO` | 1 | 0 = el gesto de CH4 no cambia el "adelante" |
-| `MARCHA_ALTA` | 1 | 0 = marcha baja |
+| `MARCHA_ALTA` | 1 | 0x330 a la Feather (con el nodo actual no cambia la marcha física) |
 | `PULSO_REVERSA_S` | 0.6 | pulso de reversa con acelerador 0 al rearmar (0 = apagado) |
 | `ACEL_T0` | (vehicle.yaml) | umbral del acelerador para esta corrida [%] |
 | `RELACION_ENGRANES` | 3.85 | vueltas del motor por vuelta de rueda (estimada con LiDAR; medir con `~/medir_relacion_engranes.py`) |
@@ -146,10 +146,18 @@ sudo systemctl daemon-reload && sudo systemctl enable --now amr-autonomo
 
 ## 6. Problemas conocidos y diagnóstico
 
-- **El motor recibe acelerador pero el carro no avanza** (`physical_stop`). Al cambiar a marcha alta
-  (como con el control) debería desaparecer; si vuelve: CH4 arriba → mover un poco con el control
-  (adelante/reversa) → CH4 en medio. Si ni con el control avanza: apagar y prender los 48 V.
-  Revisar LED de código de falla del controlador del motor y voltaje (litio 48 V: llena ≈ 54.6 V).
+- **El motor recibe acelerador pero el carro no avanza** (`physical_stop`) — **causa encontrada el 8 dic:**
+  falla de **cableado entre el nodo del tren motriz y el Controlador AMR1**, no de software.
+  - Alex encontró que el **cable naranja de reversa** (nodo pin 11 → "Reverse") no hacía contacto.
+  - El **PWM del acelerador** (blanco del lado del controlador, amarillo del nodo, pin A1) se quedó fijo en
+    **2.1 V** al acelerar (debe ir de ~0 a ~3 V): revisar también ese cable.
+  - Conectores (ver `diagnostico/conectores_controlador_AMR1.png`): **PWM / 5V / GND**, **L1 / L2 / GND**
+    (L1 = pin 12 siempre activo), **Reverse / GND** (pin 11; adelante = LOW), relé **Input 48V / GND / Enable** (pin 4).
+  - La telemetría NO puede ver esto: el "eco" del nodo (0x301) solo confirma la orden recibida, no lo que sale del pin.
+  - Prueba: carro en soportes, CH7 en alta, adelante/reversa/adelante varias veces moviendo los cables;
+    medir PWM (blanco) contra GND (negro): debe subir al acelerar; rojo contra negro ≈ 5 V (controlador encendido).
+  - Nota: en el nodo las marchas son fijas (L1 HIGH, L2 LOW); CH7 / `MARCHA_ALTA` solo cambian el tope de
+    acelerador de la Feather (60 % o 100 %), no la marcha del controlador.
 - **"radio=NO"**: la Feather no recibe el control (control apagado/lejos/sin enlace). Con v3.7 eso
   frena el carro (correcto).
 - **Dirección con volantazos** (de 1 % a 99 %): falta afinar el control (pendiente).

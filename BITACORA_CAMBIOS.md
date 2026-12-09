@@ -481,3 +481,19 @@ Idea: la laptop (que sí guarda la hora) es el reloj de la red del carro; la tra
   - **Esquivar desde parado** (env ESQUIVAR_PARADO_S=1.0; 0 = apagado): en STOP/WAIT, el comportamiento original solo reanudaba con el camino recto libre. Ahora, tras 1 s detenido, toma la trayectoria viable más barata (sin choque y con curvatura posible).
   - Prueba de simulación (env PRUEBA_OBSTACULO=<m>: obstáculo que aparece de golpe enfrente): a 9 m frena, lo rodea desde parado y sigue; a 7 m o menos espera, porque con un radio de giro de ~7 m no cabe la maniobra.
   - Suavidad en simulación: salto de dirección 1.20 → 1.04–1.09 % por paso. Pruebas test_rc_escort, test_shadow y test_velodyne_estop: 21 pasan.
+
+### 2026-12-08 ~15:00–15:45 · Laboratorio · Diagnóstico del motor que no avanza (solo lectura, sin cambios)
+- La Jetson se reinició (la reiniciaron en el laboratorio); el servicio `amr-autonomo` arrancó solo.
+- Con el control y CH7 en medio (992 = "marcha baja"), la Feather limita el motor al **60 %**. Con CH1 a fondo: orden de 60 %, eco del nodo 60, relé 1, freno 0, **0 pulsos**.
+- Con CH7 en alta (172): orden de **100 %**, eco del nodo 100, relé 1, **0 pulsos**. La falla no es la marcha.
+- **Corrección a lo que se dijo antes:** en el firmware del nodo tren motriz (repo Sourcer-Amir/AMR_Tec_Pue, `tren_motriz/can/main.cpp` y `documentacion/Tren_Motriz.md`) las marchas son FIJAS: L1 = HIGH (pin 12), L2 = LOW (pin 13). La palanca CH7 / 0x330 solo cambia el tope de acelerador que manda la Feather (60 % o 100 %), no la marcha del controlador.
+- El nodo del motor se conectó por USB a la laptop: no imprime nada (igual que el 6 dic). No se le escribió nada.
+- La pantalla del nodo dice "Rele: ON" y el módulo de relé hace clic al acelerar.
+- Según el diagrama eléctrico del repo (`Documentation/AMR_DiagramaElectrico.svg`), el conector "PWM / 5V / GND" del Controlador AMR1 tiene, del lado del controlador, PWM = blanco, 5V = rojo, GND = negro (del nodo: PWM amarillo, pin A1). Recorte en GitHub: `diagnostico/conectores_controlador_AMR1.png`.
+- **Medición del equipo: el PWM se queda fijo en 2.1 V aunque se acelere** (debería ir de ~0 a ~3 V). Indica que la señal del acelerador no llega del nodo al controlador.
+- **Alex encontró que el cable NARANJA de reversa** (nodo pin 11 → "Reverse" del controlador) **no hacía contacto.** En los registros, cuando el carro se movía respetaba el sentido pedido (adelante 3262 / atrás 58; reversa: atrás 1729 / adelante 335), así que el cable funcionaba a ratos: contacto intermitente. Es compatible con la protección del controlador ante cambios de sentido con acelerador, que explica que se cortara a los 0.6 m con 61 % sostenido y que reiniciar los 48 V lo "arreglara".
+- Pendiente: arreglar el cable naranja, **volver a medir el PWM** (blanco contra negro) acelerando y, si sigue fijo en 2.1 V, revisar el amarillo del nodo al controlador. Después, prueba en soportes: adelante, reversa, adelante, varias veces.
+- Sugerencia para después de la entrega: medir la línea PWM del lado del controlador con una entrada analógica y reportarla por CAN, para detectar "cable del acelerador desconectado".
+
+### 2026-12-09 · GitHub · Subida de todo lo anterior
+- `Gabrysaid/AMR_Tec_1_correcciones`: esta bitácora, README y reporte con el diagnóstico, recorte del diagrama y `jetson_config/medir_relacion_engranes.py` (reconstruido igual al de la Jetson). El código de la Jetson ya estaba subido (commit `e05602b`, parche `cambios_7-8dic.patch`).

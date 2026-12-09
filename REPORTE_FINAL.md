@@ -64,8 +64,9 @@ medio = AUTO**, extremos = manual) → v3.7 (**radio perdido aunque el receptor 
 1. **Medir la relación motor:rueda** (`RELACION_ENGRANES = 1.0 PENDIENTE`): el encoder marca ~4× la
    velocidad que estima el programa; probable causa de los tirones de velocidad y volantazos.
    Script listo: `~/medir_relacion_engranes.py` (5 m marcados en el piso).
-2. **Motor que deja de empujar** en autónomo: se cambió a marcha alta (como con el control) y se agregó
-   pulso de reversa al rearmar; falta confirmarlo en el carro. Revisar LED/código del controlador.
+2. **Motor que deja de empujar — causa encontrada (8 dic, laboratorio): cableado nodo → controlador.**
+   Cable naranja de reversa sin contacto (Alex) y PWM fijo en 2.1 V al acelerar. Falta arreglar el cable,
+   volver a medir el PWM y probar en soportes. Detalle y conectores en README §6 y `diagnostico/`.
 3. Afinar la dirección (volantazos) después del punto 1.
 4. Mover los ajustes de `correr_autonomo67.py` a sus módulos (después de la entrega).
 5. Pila del RTC; PR al repo del equipo (lo publica el usuario).
